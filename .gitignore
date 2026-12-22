@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Secrets - never commit these
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# pidledger timelines can contain full command lines - keep them local
+*.jsonl
+timeline.*
+
+# Tooling / editors
+.pytest_cache/
+.coverage
+.mypy_cache/
+.ruff_cache/
+.idea/
+.vscode/
+.DS_Store

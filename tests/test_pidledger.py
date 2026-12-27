@@ -299,5 +299,24 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 2)
 
 
+class TableTests(unittest.TestCase):
+    def test_status_column_aligned_and_summary_line(self):
+        records = [rec(10, name="init"), rec(812, ppid=10, name="sshd")]
+        records[1]["status"] = "sleeping"
+        text = pidledger.render_table(records)
+        lines = text.splitlines()
+        self.assertIn("STATUS", lines[0])
+        # NAME starts at the same column on header and both rows.
+        self.assertEqual(lines[0].index("NAME"), lines[1].index("init"))
+        self.assertEqual(lines[0].index("NAME"), lines[3].index("sshd"))
+        self.assertIn("sleeping", lines[3])
+        self.assertEqual(lines[-1], "2 process(es)")
+
+    def test_missing_status_shows_dash(self):
+        record = rec(10)
+        record["status"] = None
+        self.assertIn(" - ", pidledger.render_table([record]))
+
+
 if __name__ == "__main__":
     unittest.main()

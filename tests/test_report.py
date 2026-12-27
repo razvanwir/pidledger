@@ -201,5 +201,25 @@ class ReportCliTests(unittest.TestCase):
         self.assertIn("--top", err.getvalue())
 
 
+class SinglePassSummaryTests(unittest.TestCase):
+    def test_out_of_order_and_unknown_types(self):
+        events = [
+            event("custom_kind", ts="2026-12-22T12:00:10+00:00", pid=7, name="a.exe"),
+            event("baseline", ts="2026-12-22T12:00:00+00:00",
+                  details={"process_count": 42}),
+            event("process_started", ts="not-a-time", pid=True, name="a.exe"),
+            event("pid_reused", ts="2026-12-22T12:00:20+00:00", pid=7, name="b.exe"),
+        ]
+        summary = pidledger.summarize_timeline(events, invalid_lines=1)
+        self.assertEqual(summary["first_ts"], "2026-12-22T12:00:00+00:00")
+        self.assertEqual(summary["last_ts"], "2026-12-22T12:00:20+00:00")
+        self.assertEqual(summary["duration_seconds"], 20.0)
+        self.assertEqual(summary["baseline_process_count"], 42)
+        self.assertEqual(summary["pids"], [7])  # bool pid is not a pid
+        self.assertEqual(summary["indicator_events"], 1)
+        self.assertEqual(list(summary["counts_by_type"]),
+                         ["baseline", "process_started", "pid_reused", "custom_kind"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -51,6 +51,7 @@ pidledger snapshot --hash          # include SHA-256 of each executable
 pidledger snapshot --connections   # include inet connections per PID
 pidledger snapshot --pid 4242      # one process
 pidledger snapshot --name sample   # name contains "sample"
+pidledger snapshot                 # flat list: aligned PID/PPID/STATUS/NAME columns
 
 pidledger watch                    # poll every 2s until Ctrl-C
 pidledger watch --interval 0.5 --duration 120 --jsonl timeline.jsonl
@@ -60,6 +61,10 @@ pidledger report timeline.jsonl    # summarize a recorded timeline
 pidledger report timeline.jsonl --format json --top 5
 pidledger watch --format json | pidledger report -   # or via stdin
 ```
+
+The flat snapshot lines PID, PPID and STATUS up in aligned columns
+(detail lines — command line, hash, connections — sit under NAME) and
+ends with a `N process(es)` summary line.
 
 Filters (`--pid`, `--name`) also apply in watch mode, so you can
 track one sample's process family without the rest of the system

@@ -27,7 +27,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 BANNER = r"""
        _     _ _          _
@@ -262,27 +262,36 @@ def render_tree(records) -> str:
 
 
 def render_table(records) -> str:
-    """Flat snapshot as text, with hash/connections indented per row."""
+    """Flat snapshot as text, with hash/connections indented per row.
+
+    PID, PPID and STATUS are aligned columns (status width follows the
+    longest value present); detail lines line up under NAME. A summary
+    line closes the table so a long snapshot still ends with a count.
+    """
     if not records:
         return "no processes matched"
-    lines = [f"{'PID':>7} {'PPID':>7}  NAME / CMDLINE"]
+    width = max([len("STATUS")] + [len(str(r.get("status") or "-")) for r in records])
+    indent = " " * (7 + 1 + 7 + 2 + width + 2)
+    lines = [f"{'PID':>7} {'PPID':>7}  {'STATUS':<{width}}  NAME / CMDLINE"]
     for record in records:
         lines.append(
             f"{record['pid']:>7} {record.get('ppid') or 0:>7}  "
+            f"{str(record.get('status') or '-'):<{width}}  "
             f"{record.get('name') or '?'}"
         )
         detail = _cmdline_text(record) or record.get("exe")
         if detail:
-            lines.append(f"        {detail}")
+            lines.append(f"{indent}{detail}")
         if record.get("sha256"):
-            lines.append(f"        sha256 {record['sha256']}")
+            lines.append(f"{indent}sha256 {record['sha256']}")
         for conn in record.get("connections") or []:
             remote = conn.get("remote") or "-"
             lines.append(
-                f"        {conn.get('type') or '?'} "
+                f"{indent}{conn.get('type') or '?'} "
                 f"{conn.get('local') or '-'} -> {remote} "
                 f"{conn.get('status') or ''}".rstrip()
             )
+    lines.append(f"{len(records)} process(es)")
     return "\n".join(lines)
 
 
@@ -460,52 +469,55 @@ def _parse_ts(value):
 
 
 def summarize_timeline(events, invalid_lines: int = 0, top: int = 10) -> dict:
-    """Summarize parsed timeline events for the report subcommand."""
-    counts = Counter(event["type"] for event in events)
+    """Summarize parsed timeline events for the report subcommand.
+
+    Single pass over the events: counts, PIDs, names, the first/last
+    timestamps and the baseline size are all collected in one loop, so
+    a long timeline is not walked once per statistic and no list of
+    every timestamp is built just to take its min/max.
+    """
+    counts: Counter = Counter()
+    pids = set()
+    name_counts: Counter = Counter()
+    first = last = None  # (parsed, raw) pairs
+    baseline_count = None
+    for event in events:
+        kind = event["type"]
+        counts[kind] += 1
+        pid = event.get("pid")
+        if isinstance(pid, int) and not isinstance(pid, bool):
+            pids.add(pid)
+        name = event.get("name")
+        if isinstance(name, str) and name:
+            name_counts[name] += 1
+        parsed = _parse_ts(event.get("ts"))
+        if parsed is not None:
+            stamp = (parsed, event["ts"])
+            if first is None or stamp < first:
+                first = stamp
+            if last is None or stamp > last:
+                last = stamp
+        if kind == "baseline" and baseline_count is None:
+            details = event.get("details")
+            if isinstance(details, dict) and isinstance(
+                details.get("process_count"), int
+            ):
+                baseline_count = details["process_count"]
+
     ordered_types = [t for t in KNOWN_EVENT_TYPES if t in counts]
     ordered_types += sorted(set(counts) - set(KNOWN_EVENT_TYPES))
-
-    pids = {
-        event["pid"]
-        for event in events
-        if isinstance(event.get("pid"), int)
-        and not isinstance(event.get("pid"), bool)
-    }
-    name_counts = Counter(
-        event["name"]
-        for event in events
-        if isinstance(event.get("name"), str) and event["name"]
-    )
     top_names = [
         {"name": name, "events": count}
         for name, count in sorted(
             name_counts.items(), key=lambda item: (-item[1], item[0])
         )[:top]
     ]
-
-    stamped = [
-        (parsed, event["ts"])
-        for event in events
-        if (parsed := _parse_ts(event.get("ts"))) is not None
-    ]
-    if stamped:
-        first, last = min(stamped), max(stamped)
+    if first is not None:
         first_ts, last_ts = first[1], last[1]
         duration = (last[0] - first[0]).total_seconds()
     else:
         first_ts = last_ts = None
         duration = None
-
-    baseline_count = None
-    for event in events:
-        if event["type"] == "baseline":
-            details = event.get("details")
-            if isinstance(details, dict) and isinstance(
-                details.get("process_count"), int
-            ):
-                baseline_count = details["process_count"]
-            break
-
     return {
         "total_events": len(events),
         "invalid_lines": invalid_lines,
@@ -520,7 +532,6 @@ def summarize_timeline(events, invalid_lines: int = 0, top: int = 10) -> dict:
         "unique_names": len(name_counts),
         "top_names": top_names,
     }
-
 
 def render_report(summary) -> str:
     """Timeline summary as plain text."""

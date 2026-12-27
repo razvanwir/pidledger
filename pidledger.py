@@ -23,10 +23,11 @@ import importlib
 import json
 import sys
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 BANNER = r"""
        _     _ _          _
@@ -403,6 +404,159 @@ def write_jsonl(events, handle) -> None:
     handle.flush()
 
 
+# Event types in the order a report lists them; unknown types (from a
+# newer pidledger, or a hand-edited timeline) follow alphabetically.
+KNOWN_EVENT_TYPES = (
+    "baseline",
+    "process_started",
+    "process_exited",
+    "pid_reused",
+    "parent_changed",
+    "image_changed",
+)
+# The migration-style indicators, as opposed to plain starts/exits.
+INDICATOR_TYPES = ("pid_reused", "parent_changed", "image_changed")
+
+
+def read_timeline(handle) -> tuple[list[dict], int]:
+    """Parse a JSONL timeline into (events, invalid_line_count).
+
+    Blank lines are ignored. A line that is not a JSON object with a
+    string "type" counts as invalid and is skipped, so one truncated
+    line at the end of a killed watch run does not lose the report.
+    """
+    events = []
+    invalid = 0
+    for line in handle:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            invalid += 1
+            continue
+        if not isinstance(event, dict) or not isinstance(
+            event.get("type"), str
+        ):
+            invalid += 1
+            continue
+        events.append(event)
+    return events, invalid
+
+
+def _parse_ts(value):
+    """ISO-8601 timestamp as an aware datetime, or None."""
+    if not isinstance(value, str) or not value:
+        return None
+    text = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def summarize_timeline(events, invalid_lines: int = 0, top: int = 10) -> dict:
+    """Summarize parsed timeline events for the report subcommand."""
+    counts = Counter(event["type"] for event in events)
+    ordered_types = [t for t in KNOWN_EVENT_TYPES if t in counts]
+    ordered_types += sorted(set(counts) - set(KNOWN_EVENT_TYPES))
+
+    pids = {
+        event["pid"]
+        for event in events
+        if isinstance(event.get("pid"), int)
+        and not isinstance(event.get("pid"), bool)
+    }
+    name_counts = Counter(
+        event["name"]
+        for event in events
+        if isinstance(event.get("name"), str) and event["name"]
+    )
+    top_names = [
+        {"name": name, "events": count}
+        for name, count in sorted(
+            name_counts.items(), key=lambda item: (-item[1], item[0])
+        )[:top]
+    ]
+
+    stamped = [
+        (parsed, event["ts"])
+        for event in events
+        if (parsed := _parse_ts(event.get("ts"))) is not None
+    ]
+    if stamped:
+        first, last = min(stamped), max(stamped)
+        first_ts, last_ts = first[1], last[1]
+        duration = (last[0] - first[0]).total_seconds()
+    else:
+        first_ts = last_ts = None
+        duration = None
+
+    baseline_count = None
+    for event in events:
+        if event["type"] == "baseline":
+            details = event.get("details")
+            if isinstance(details, dict) and isinstance(
+                details.get("process_count"), int
+            ):
+                baseline_count = details["process_count"]
+            break
+
+    return {
+        "total_events": len(events),
+        "invalid_lines": invalid_lines,
+        "first_ts": first_ts,
+        "last_ts": last_ts,
+        "duration_seconds": duration,
+        "counts_by_type": {t: counts[t] for t in ordered_types},
+        "indicator_events": sum(counts[t] for t in INDICATOR_TYPES),
+        "baseline_process_count": baseline_count,
+        "unique_pids": len(pids),
+        "pids": sorted(pids),
+        "unique_names": len(name_counts),
+        "top_names": top_names,
+    }
+
+
+def render_report(summary) -> str:
+    """Timeline summary as plain text."""
+    lines = [f"events: {summary['total_events']}"]
+    if summary["invalid_lines"]:
+        lines.append(
+            f"invalid lines skipped: {summary['invalid_lines']}"
+        )
+    if summary["first_ts"] is not None:
+        duration = summary["duration_seconds"]
+        span = f"{duration:g}s" if duration is not None else "unknown span"
+        lines.append(
+            f"interval: {summary['first_ts']} -> "
+            f"{summary['last_ts']} ({span})"
+        )
+    else:
+        lines.append("interval: n/a (no parseable timestamps)")
+    if summary["baseline_process_count"] is not None:
+        lines.append(
+            f"baseline processes: {summary['baseline_process_count']}"
+        )
+    if summary["counts_by_type"]:
+        lines.append("events by type:")
+        width = max(len(t) for t in summary["counts_by_type"])
+        for kind, count in summary["counts_by_type"].items():
+            lines.append(f"  {kind:<{width}}  {count}")
+    lines.append(f"indicator events: {summary['indicator_events']}")
+    lines.append(f"unique pids: {summary['unique_pids']}")
+    lines.append(f"unique names: {summary['unique_names']}")
+    if summary["top_names"]:
+        lines.append("top names by events:")
+        for entry in summary["top_names"]:
+            lines.append(f"  {entry['events']:>4}  {entry['name']}")
+    return "\n".join(lines)
+
+
 def format_event_text(event) -> str:
     if event["type"] == "baseline":
         return (
@@ -487,8 +641,9 @@ def build_parser() -> argparse.ArgumentParser:
         prog="pidledger",
         description=(
             "Process registry for lab malware analysis: snapshot the "
-            "process tree, or watch for starts, exits, PID reuse, "
-            "parent changes and image changes."
+            "process tree, watch for starts, exits, PID reuse, "
+            "parent changes and image changes, or report on a "
+            "recorded JSONL timeline."
         ),
     )
     parser.add_argument(
@@ -523,16 +678,51 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="append every event to this JSONL timeline file",
     )
+
+    report = sub.add_parser(
+        "report", help="summarize a JSONL timeline from watch mode"
+    )
+    report.add_argument(
+        "path",
+        metavar="PATH",
+        help="timeline file to summarize ('-' reads stdin)",
+    )
+    report.add_argument(
+        "--format",
+        choices=["text", "json"],
+        default="text",
+        help="output format (default: text)",
+    )
+    report.add_argument(
+        "--top",
+        type=int,
+        default=10,
+        metavar="N",
+        help="how many process names to list (default: 10)",
+    )
+    report.add_argument(
+        "--no-banner", action="store_true", help="hide the ASCII banner"
+    )
     return parser
 
 
-def main(argv=None, out=None, collect_fn=None) -> int:
+def _maybe_banner(args, out) -> None:
+    if (
+        args.format == "text"
+        and not args.no_banner
+        and getattr(out, "isatty", lambda: False)()
+    ):
+        print(BANNER, file=out)
+
+
+def main(argv=None, out=None, collect_fn=None, stdin=None) -> int:
     out = out if out is not None else sys.stdout
     argv = list(sys.argv[1:] if argv is None else argv)
     # Bare `pidledger` or `pidledger --tree` means snapshot.
     if not argv or argv[0] not in (
         "snapshot",
         "watch",
+        "report",
         "-h",
         "--help",
         "--version",
@@ -548,6 +738,33 @@ def main(argv=None, out=None, collect_fn=None) -> int:
     if getattr(args, "duration", 0) < 0:
         print("error: --duration cannot be negative", file=sys.stderr)
         return 2
+
+    if args.command == "report":
+        # Reading a timeline back needs no psutil and no collector.
+        if args.top < 1:
+            print("error: --top must be at least 1", file=sys.stderr)
+            return 2
+        if args.path == "-":
+            handle = stdin if stdin is not None else sys.stdin
+            events, invalid = read_timeline(handle)
+        else:
+            try:
+                with open(args.path, encoding="utf-8") as handle:
+                    events, invalid = read_timeline(handle)
+            except OSError as exc:
+                print(
+                    f"error: cannot read {args.path}: "
+                    f"{exc.strerror or exc}",
+                    file=sys.stderr,
+                )
+                return 2
+        summary = summarize_timeline(events, invalid, top=args.top)
+        _maybe_banner(args, out)
+        if args.format == "json":
+            print(json.dumps(summary, indent=2, ensure_ascii=False), file=out)
+        else:
+            print(render_report(summary), file=out)
+        return 0
 
     hash_cache: dict = {}
     if collect_fn is None:
@@ -566,13 +783,7 @@ def main(argv=None, out=None, collect_fn=None) -> int:
             )
             return filter_records(records, pid=args.pid, name_contains=args.name)
 
-    show_banner = (
-        args.format == "text"
-        and not args.no_banner
-        and getattr(out, "isatty", lambda: False)()
-    )
-    if show_banner:
-        print(BANNER, file=out)
+    _maybe_banner(args, out)
 
     if args.command == "watch":
         jsonl_handle = None

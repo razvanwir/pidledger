@@ -55,6 +55,10 @@ pidledger snapshot --name sample   # name contains "sample"
 pidledger watch                    # poll every 2s until Ctrl-C
 pidledger watch --interval 0.5 --duration 120 --jsonl timeline.jsonl
 pidledger watch --name sample --format json   # one event per line
+
+pidledger report timeline.jsonl    # summarize a recorded timeline
+pidledger report timeline.jsonl --format json --top 5
+pidledger watch --format json | pidledger report -   # or via stdin
 ```
 
 Filters (`--pid`, `--name`) also apply in watch mode, so you can
@@ -93,6 +97,37 @@ notebook:
 ```bash
 jq 'select(.type != "baseline")' timeline.jsonl
 ```
+
+### Example: report on a timeline
+
+After the run, `report` summarizes the JSONL file - event counts,
+the recorded interval, how many distinct PIDs and process names
+showed up, and which names produced the most events. It only reads
+the file, so it works on a machine without psutil, and a truncated
+last line (watch killed mid-write) is counted and skipped instead
+of failing the whole report.
+
+```
+$ pidledger report timeline.jsonl
+events: 5
+interval: 2026-12-22T12:00:00+00:00 -> 2026-12-22T12:00:14+00:00 (14s)
+baseline processes: 143
+events by type:
+  baseline         1
+  process_started  2
+  process_exited   1
+  parent_changed   1
+indicator events: 1
+unique pids: 2
+unique names: 2
+top names by events:
+     2  rundll32.exe
+     2  sample.exe
+```
+
+`--format json` gives the same summary as one JSON object
+(including the sorted list of unique PIDs) for scripts and
+notebooks; `--top N` controls how many names are listed.
 
 ## Events
 

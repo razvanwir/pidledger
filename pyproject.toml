@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pidledger"
-version = "0.3.0"
+version = "0.3.1"
 description = "Process registry for lab malware analysis: process tree snapshots, PID reuse / parent / image change detection, JSONL timeline"
 readme = "README.md"
 license = { text = "MIT" }

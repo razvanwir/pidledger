@@ -35,7 +35,7 @@ Or from a clone:
 git clone https://github.com/razvanwir/pidledger.git
 cd pidledger
 pip install psutil
-python pidledger.py --tree
+python3 pidledger.py --tree   # on Windows: py pidledger.py --tree
 ```
 
 psutil is the only dependency. If it is missing, pidledger exits with
@@ -51,7 +51,6 @@ pidledger snapshot --hash          # include SHA-256 of each executable
 pidledger snapshot --connections   # include inet connections per PID
 pidledger snapshot --pid 4242      # one process
 pidledger snapshot --name sample   # name contains "sample"
-pidledger snapshot                 # flat list: aligned PID/PPID/STATUS/NAME columns
 
 pidledger watch                    # poll every 2s until Ctrl-C
 pidledger watch --interval 0.5 --duration 120 --jsonl timeline.jsonl
@@ -165,11 +164,20 @@ or image change, so the timeline stays readable.
 - Indicators are not verdicts. Parents change and PIDs get reused
   on healthy systems too; pidledger just makes sure you notice.
 
+## Known issues
+
+- With `--pid`/`--name`, `--tree` shows matching processes whose
+  parent was filtered out as roots. That is the filter talking, not
+  proof the parent does not exist.
+- A parent cycle in corrupt input (A's parent is B and B's parent is
+  A) is broken by showing the cycle members as roots, so no process
+  silently disappears from the tree.
+
 ## Development
 
 ```bash
 pip install psutil
-python -m unittest discover -s tests -v
+python3 -m unittest discover -s tests -v
 ```
 
 The core logic (tree building, diffing, the ledger) is tested

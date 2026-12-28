@@ -52,6 +52,20 @@ class TreeTests(unittest.TestCase):
         self.assertIn("10 (ppid 1) parent", lines[0])
         self.assertTrue(lines[1].startswith("  11 (ppid 10) child"))
 
+    def test_parent_cycle_nodes_are_not_dropped(self):
+        # Regression: A<->B parent cycle used to render an empty tree.
+        records = [rec(1, ppid=2, name="a"), rec(2, ppid=1, name="b")]
+        text = pidledger.render_tree(records)
+        self.assertIn("a", text)
+        self.assertIn("b", text)
+
+    def test_unwritable_jsonl_is_clean_error_not_traceback(self):
+        code = pidledger.main(
+            ["watch", "--duration", "0.01",
+             "--jsonl", "/nonexistent-dir-xyz/timeline.jsonl"],
+            out=io.StringIO(), collect_fn=lambda: [])
+        self.assertEqual(code, 2)
+
     def test_self_parent_is_root_not_cycle(self):
         roots = pidledger.build_tree([rec(5, ppid=5)])
         self.assertEqual([r["pid"] for r in roots], [5])

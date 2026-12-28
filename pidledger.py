@@ -27,7 +27,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 BANNER = r"""
        _     _ _          _
@@ -208,15 +208,37 @@ def build_tree(records) -> list[dict]:
     themselves) become roots. Cycles in corrupt input are broken by
     treating already-placed nodes as roots instead of recursing.
     """
-    nodes = {r["pid"]: dict(r, children=[]) for r in records}
+    nodes = {}
+    for r in records:  # duplicate PIDs in corrupt input: keep the first
+        nodes.setdefault(r["pid"], dict(r, children=[]))
     roots = []
-    for record in records:
-        node = nodes[record["pid"]]
-        parent = nodes.get(record.get("ppid"))
+    for node in nodes.values():
+        parent = nodes.get(node.get("ppid"))
         if parent is None or parent is node:
             roots.append(node)
         else:
             parent["children"].append(node)
+    # Nodes in a parent cycle (A's parent is B, B's parent is A) are
+    # unreachable from any root; promote them to roots instead of
+    # silently dropping them from the tree.
+    reachable = set()
+    stack = list(roots)
+    while stack:
+        node = stack.pop()
+        if node["pid"] in reachable:
+            continue
+        reachable.add(node["pid"])
+        stack.extend(node["children"])
+    for node in nodes.values():
+        if node["pid"] not in reachable:
+            roots.append(node)
+            stack = [node]
+            while stack:
+                current = stack.pop()
+                if current["pid"] in reachable:
+                    continue
+                reachable.add(current["pid"])
+                stack.extend(current["children"])
 
     def sort_level(level, seen):
         level.sort(key=lambda n: n["pid"])
@@ -749,6 +771,9 @@ def main(argv=None, out=None, collect_fn=None, stdin=None) -> int:
     if getattr(args, "duration", 0) < 0:
         print("error: --duration cannot be negative", file=sys.stderr)
         return 2
+    if getattr(args, "pid", None) is not None and args.pid < 0:
+        print("error: --pid cannot be negative", file=sys.stderr)
+        return 2
 
     if args.command == "report":
         # Reading a timeline back needs no psutil and no collector.
@@ -799,7 +824,15 @@ def main(argv=None, out=None, collect_fn=None, stdin=None) -> int:
     if args.command == "watch":
         jsonl_handle = None
         if args.jsonl:
-            jsonl_handle = open(args.jsonl, "a", encoding="utf-8")
+            try:
+                jsonl_handle = open(args.jsonl, "a", encoding="utf-8")
+            except OSError as exc:
+                print(
+                    f"error: cannot open {args.jsonl} for append: "
+                    f"{exc.strerror or exc}",
+                    file=sys.stderr,
+                )
+                return 2
 
         def emit(event):
             if jsonl_handle is not None:
